@@ -1,0 +1,4 @@
+LIBRARY GPKitClt
+EXPORTS
+    gp_create  @1 NONAME
+    gp_release @2 NONAME
