@@ -1,4 +1,4 @@
-// GPKitClt.dll 空壳替代品（仅结构兼容，无任何实际功能）
+// GPKitClt.dll 兼容空壳 + SuperStar 文件读取等待优化
 //
 // 原 GPKitClt.dll 为 VMProtect 保护的 32 位 DLL，导出表只剩一个裸地址数组，
 // 仅有 2 个无名（按序号）导出：
@@ -9,12 +9,8 @@
 //   序号 2 = _gp_release@0  (0 个参数)
 // 返回对象带 4 个虚方法：接受客户端上下文 / 接受客户端上下文 / 接受客户端上下文 / 停止。
 //
-// 本文件不依赖任何 Windows SDK 头，可被 clang-cl 或 MSVC 直接编译。
-
-typedef unsigned int   u32;
-typedef void*          HANDLE;
-typedef unsigned long  DWORD;
-typedef int            BOOL;
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 
 #define STDCALL __stdcall
 
@@ -64,9 +60,31 @@ extern "C" int STDCALL gp_release(void) {
 }
 
 // ---------------------------------------------------------------- DllMain
-BOOL STDCALL DllMain(HANDLE hInst, DWORD reason, void* reserved) {
-    (void)hInst;
-    (void)reason;
-    (void)reserved;
-    return 1;
+static void tuneFilePolling() {
+    auto base = reinterpret_cast<BYTE*>(GetModuleHandleW(nullptr));
+    if (base != reinterpret_cast<BYTE*>(0x400000)) return;
+    auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    auto pe = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+    if (pe->FileHeader.TimeDateStamp != 0x4e5d9402 || pe->OptionalHeader.SizeOfImage != 0xb93000) return;
+
+    // SuperStar.exe DD18463F: check all three instructions before changing any delay.
+    BYTE* wait = base + 0x275c1a;
+    BYTE* idle = base + 0x2763b1;
+    BYTE* read = base + 0x27655a;
+    if (wait[0] != 0x6a || wait[1] != 5 || idle[0] != 0xb3 || idle[1] != 10 ||
+        read[0] != 0xb3 || read[1] != 5) return;
+
+    const SIZE_T size = read + 2 - wait;
+    DWORD old;
+    if (!VirtualProtect(wait, size, PAGE_EXECUTE_READWRITE, &old)) return;
+    wait[1] = idle[1] = 1;
+    // Check completion immediately once; unfinished I/O still uses the original retry delay.
+    read[1] = 0;
+    VirtualProtect(wait, size, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), wait, size);
+}
+
+extern "C" BOOL WINAPI DllMain(HINSTANCE, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH) tuneFilePolling();
+    return TRUE;
 }
